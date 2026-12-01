@@ -911,11 +911,11 @@ def update_project(project_id):
         color = data.get("color", project["color"])
         now_str = get_now_iso()
 
-        existing_owner = clean_text(project["project_owner"]) if project and "project_owner" in project.keys() else ""
-        if existing_owner and "project_owner" in data:
-            incoming_owner = clean_text(data.get("project_owner")) or ""
-            if incoming_owner != existing_owner:
-                return json_response({"error": "Project owner is locked once set and cannot be changed."}, status=403)
+        existing_manager = clean_text(project["project_manager"]) if project and "project_manager" in project.keys() else ""
+        if existing_manager and "project_manager" in data:
+            incoming_manager = clean_text(data.get("project_manager")) or ""
+            if incoming_manager != existing_manager:
+                return json_response({"error": "Project manager is locked once set and cannot be changed."}, status=403)
 
         conn.execute("""
             UPDATE projects SET name = ?, description = ?, color = ?, updated_at = ?
@@ -925,7 +925,7 @@ def update_project(project_id):
         # Charter fields (optional; only touched when sent)
         for field in charter_module.CHARTER_FIELDS:
             if field in data:
-                if field == "project_owner" and existing_owner:
+                if field == "project_manager" and existing_manager:
                     continue
                 val = data[field]
                 if field == "project_budget":
@@ -942,11 +942,11 @@ def update_project(project_id):
 
         # Keep project_owner and project_manager independent when both are provided,
         # while maintaining backward-compatible sync when only one is sent.
-        # Once project_owner is set, it cannot be changed.
-        if existing_owner:
-            if "project_manager" in data:
-                pm_val = clean_text(data["project_manager"]) or None
-                conn.execute("UPDATE projects SET project_manager = ? WHERE id = ?", (pm_val, project_id))
+        # Once project_manager is set, it cannot be changed.
+        if existing_manager:
+            if "project_owner" in data:
+                po_val = clean_text(data["project_owner"]) or None
+                conn.execute("UPDATE projects SET project_owner = ? WHERE id = ?", (po_val, project_id))
         elif "project_owner" in data and "project_manager" in data:
             po_val = clean_text(data["project_owner"]) or None
             pm_val = clean_text(data["project_manager"]) or None
@@ -956,7 +956,11 @@ def update_project(project_id):
             conn.execute("UPDATE projects SET project_owner = ?, project_manager = ? WHERE id = ?", (po_val, po_val, project_id))
         elif "project_manager" in data:
             pm_val = clean_text(data["project_manager"]) or None
-            conn.execute("UPDATE projects SET project_owner = ?, project_manager = ? WHERE id = ?", (pm_val, pm_val, project_id))
+            curr_owner = project["project_owner"] if project and "project_owner" in project.keys() else None
+            if not curr_owner:
+                conn.execute("UPDATE projects SET project_owner = ?, project_manager = ? WHERE id = ?", (pm_val, pm_val, project_id))
+            else:
+                conn.execute("UPDATE projects SET project_manager = ? WHERE id = ?", (pm_val, project_id))
 
         # Keep project_scope and description synchronized
         if "project_scope" in data:

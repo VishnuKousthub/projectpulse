@@ -680,19 +680,19 @@ Object.assign(app, {
           ${field('CAS no.', esc(p.cas_no), inp('cf-cas', p.cas_no), 'blue', 'standard')}
           ${field('Customer name', esc(p.customer_name), inp('cf-customer', p.customer_name), 'blue', 'standard')}
           ${field('Project owner', esc(p.project_owner),
-              ((p.project_owner || '').trim()
-                ? `<div class="relative flex items-center" title="Project owner is locked once set and cannot be changed">
-                     <input id="cf-owner" type="text" value="${esc(p.project_owner)}" disabled readonly class="${charterInputClass} !bg-slate-100 dark:!bg-slate-800/70 !text-slate-500 dark:!text-slate-400 cursor-not-allowed pr-16">
+              inp('cf-owner', p.project_owner, 'text', 'list="cf-members" placeholder="Select or enter owner"') +
+              `<datalist id="cf-members">${(c.members || []).map(m => `<option value="${esc(m)}">`).join('')}</datalist>`, 'violet', 'standard')}
+          ${field('Project manager', esc(p.project_manager),
+              ((p.project_manager || '').trim()
+                ? `<div class="relative flex items-center" title="Project manager is locked once set and cannot be changed">
+                     <input id="cf-manager" type="text" value="${esc(p.project_manager)}" disabled readonly class="${charterInputClass} !bg-slate-100 dark:!bg-slate-800/70 !text-slate-500 dark:!text-slate-400 cursor-not-allowed pr-16">
                      <span class="absolute right-2 inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-slate-400 bg-slate-200/80 dark:bg-slate-700 px-1.5 py-0.5 rounded select-none">
                        <i data-lucide="lock" class="w-2.5 h-2.5"></i>Locked
                      </span>
                    </div>`
-                : inp('cf-owner', p.project_owner, 'text', 'list="cf-members" placeholder="Select or enter owner"') +
-                  `<datalist id="cf-members">${(c.members || []).map(m => `<option value="${esc(m)}">`).join('')}</datalist>`),
+                : inp('cf-manager', p.project_manager, 'text', 'list="cf-members-pm" placeholder="Select or enter project manager"') +
+                  `<datalist id="cf-members-pm">${(c.members || []).map(m => `<option value="${esc(m)}">`).join('')}</datalist>`),
               'violet', 'standard')}
-          ${field('Project manager', esc(p.project_manager),
-              inp('cf-manager', p.project_manager, 'text', 'list="cf-members-pm" placeholder="Select or enter project manager"') +
-              `<datalist id="cf-members-pm">${(c.members || []).map(m => `<option value="${esc(m)}">`).join('')}</datalist>`, 'violet', 'standard')}
           ${field('Task owner', esc(p.task_owner),
               inp('cf-task-owner', p.task_owner, 'text', 'list="cf-members-to" placeholder="Select or enter task owner"') +
               `<datalist id="cf-members-to">${(c.members || []).map(m => `<option value="${esc(m)}">`).join('')}</datalist>`, 'violet', 'standard')}

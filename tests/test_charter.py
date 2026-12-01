@@ -47,6 +47,8 @@ class TestCharter(unittest.TestCase):
         cls.assignee = login("assignee", "assignee123")
 
     def test_01_header_fields_round_trip(self):
+        with get_db() as conn:
+            conn.execute("UPDATE projects SET project_manager = NULL, project_owner = NULL WHERE id = ?", (self.pid,))
         code, _ = call(f"/api/projects/{self.pid}", "PUT", {
             "project_code": "CCS079", "cas_no": "123-45-6", "project_manager": "Rajagopal",
             "received_date": "2026-04-09", "delivery_date": "2026-12-15", "tech_pack": "TP-1"}, self.pm)
@@ -316,7 +318,7 @@ class TestCharter(unittest.TestCase):
 
     def test_14_project_owner_task_owner_po_value_and_scope(self):
         with get_db() as conn:
-            conn.execute("UPDATE projects SET project_owner = NULL WHERE id = ?", (self.pid,))
+            conn.execute("UPDATE projects SET project_owner = NULL, project_manager = NULL WHERE id = ?", (self.pid,))
         # Update using project_owner, task_owner, po_value, and project_scope
         code, _ = call(f"/api/projects/{self.pid}", "PUT", {
             "project_owner": "Dr. Sarah Connor, pm",
@@ -346,7 +348,7 @@ class TestCharter(unittest.TestCase):
 
     def test_15_project_manager_po_number_and_multiple_chemists(self):
         with get_db() as conn:
-            conn.execute("UPDATE projects SET project_owner = NULL WHERE id = ?", (self.pid,))
+            conn.execute("UPDATE projects SET project_owner = NULL, project_manager = NULL WHERE id = ?", (self.pid,))
         # Update with distinct project_owner, project_manager, po_number, and 5 chemists
         chemists_5 = "Dr. A. Curie, Dr. R. Franklin, Dr. A. Zewail, Dr. F. Sanger, Dr. L. Pauling"
         code, _ = call(f"/api/projects/{self.pid}", "PUT", {
@@ -388,38 +390,38 @@ class TestCharter(unittest.TestCase):
         _, c_dup = call(f"/api/projects/{self.pid}/charter", token=self.pm)
         self.assertEqual(c_dup["project"]["chemist_names"], ["Dr. One", "Dr. Two", "Dr. Three", "Dr. Four", "Dr. Five"])
 
-    def test_16_project_owner_cannot_be_changed_once_set(self):
+    def test_16_project_manager_cannot_be_changed_once_set(self):
         with get_db() as conn:
-            conn.execute("UPDATE projects SET project_owner = NULL WHERE id = ?", (self.pid,))
-        # 1. Set project_owner initially when it is empty -> 200 OK
+            conn.execute("UPDATE projects SET project_owner = NULL, project_manager = NULL WHERE id = ?", (self.pid,))
+        # 1. Set project_manager initially when it is empty -> 200 OK
         code1, _ = call(f"/api/projects/{self.pid}", "PUT", {
-            "project_owner": "Dr. Initial Owner",
+            "project_manager": "Dr. Initial Manager",
         }, self.pm)
         self.assertEqual(code1, 200)
 
-        # 2. Attempting to change project_owner to a different value -> 403 Forbidden
+        # 2. Attempting to change project_manager to a different value -> 403 Forbidden
         code2, err2 = call(f"/api/projects/{self.pid}", "PUT", {
-            "project_owner": "Someone Else",
+            "project_manager": "Someone Else",
         }, self.pm)
         self.assertEqual(code2, 403)
         self.assertIn("locked", err2.get("error", "").lower())
 
-        # 3. Attempting to clear project_owner -> 403 Forbidden
+        # 3. Attempting to clear project_manager -> 403 Forbidden
         code3, _ = call(f"/api/projects/{self.pid}", "PUT", {
-            "project_owner": "",
+            "project_manager": "",
         }, self.pm)
         self.assertEqual(code3, 403)
 
-        # 4. Updating other fields while sending the unchanged project_owner -> 200 OK
+        # 4. Updating project_owner and other fields while sending the unchanged project_manager -> 200 OK
         code4, _ = call(f"/api/projects/{self.pid}", "PUT", {
-            "project_owner": "Dr. Initial Owner",
-            "project_manager": "New Manager",
+            "project_owner": "Updated Project Owner",
+            "project_manager": "Dr. Initial Manager",
             "po_number": "PO-1234",
         }, self.pm)
         self.assertEqual(code4, 200)
         _, c = call(f"/api/projects/{self.pid}/charter", token=self.pm)
-        self.assertEqual(c["project"]["project_owner"], "Dr. Initial Owner")
-        self.assertEqual(c["project"]["project_manager"], "New Manager")
+        self.assertEqual(c["project"]["project_owner"], "Updated Project Owner")
+        self.assertEqual(c["project"]["project_manager"], "Dr. Initial Manager")
         self.assertEqual(c["project"]["po_number"], "PO-1234")
 
     @classmethod
