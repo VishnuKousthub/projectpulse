@@ -390,20 +390,49 @@ class TestCharter(unittest.TestCase):
         _, c_dup = call(f"/api/projects/{self.pid}/charter", token=self.pm)
         self.assertEqual(c_dup["project"]["chemist_names"], ["Dr. One", "Dr. Two", "Dr. Three", "Dr. Four", "Dr. Five"])
 
-    def test_16_project_manager_is_editable_after_being_set(self):
-        # 1. Set project_manager initially -> 200 OK
+    def test_16_project_manager_locked_only_for_nirupma(self):
+        # 1. Other project_manager values remain editable -> 200 OK
         code1, _ = call(f"/api/projects/{self.pid}", "PUT", {
             "project_manager": "Dr. Initial Manager",
         }, self.pm)
         self.assertEqual(code1, 200)
 
-        # 2. Changing project_manager to a new value -> 200 OK
         code2, _ = call(f"/api/projects/{self.pid}", "PUT", {
-            "project_manager": "Dr. Updated Manager",
+            "project_manager": "Nirupma",
         }, self.pm)
         self.assertEqual(code2, 200)
+
+        # 2. Once set to Nirupma (case-insensitive), changing or clearing returns 403 Forbidden
+        code3, err3 = call(f"/api/projects/{self.pid}", "PUT", {
+            "project_manager": "Someone Else",
+        }, self.pm)
+        self.assertEqual(code3, 403)
+        self.assertIn("locked", err3.get("error", "").lower())
+
+        code4, _ = call(f"/api/projects/{self.pid}", "PUT", {
+            "project_manager": "",
+        }, self.pm)
+        self.assertEqual(code4, 403)
+
+        # 3. Updating other fields while keeping Nirupma unchanged succeeds
+        code5, _ = call(f"/api/projects/{self.pid}", "PUT", {
+            "project_owner": "Updated Owner",
+            "project_manager": "Nirupma",
+            "po_number": "PO-9999",
+        }, self.pm)
+        self.assertEqual(code5, 200)
         _, c = call(f"/api/projects/{self.pid}/charter", token=self.pm)
-        self.assertEqual(c["project"]["project_manager"], "Dr. Updated Manager")
+        self.assertEqual(c["project"]["project_manager"], "Nirupma")
+        self.assertEqual(c["project"]["project_owner"], "Updated Owner")
+
+        # 4. Also verify lowercase 'nirupma' and uppercase 'NIRUPMA' are locked
+        for variant in ("nirupma", "NIRUPMA"):
+            with get_db() as conn:
+                conn.execute("UPDATE projects SET project_manager = ? WHERE id = ?", (variant, self.pid))
+            code_v, _ = call(f"/api/projects/{self.pid}", "PUT", {
+                "project_manager": "Other Manager",
+            }, self.pm)
+            self.assertEqual(code_v, 403)
 
     @classmethod
     def tearDownClass(cls):
