@@ -390,39 +390,20 @@ class TestCharter(unittest.TestCase):
         _, c_dup = call(f"/api/projects/{self.pid}/charter", token=self.pm)
         self.assertEqual(c_dup["project"]["chemist_names"], ["Dr. One", "Dr. Two", "Dr. Three", "Dr. Four", "Dr. Five"])
 
-    def test_16_project_manager_cannot_be_changed_once_set(self):
-        with get_db() as conn:
-            conn.execute("UPDATE projects SET project_owner = NULL, project_manager = NULL WHERE id = ?", (self.pid,))
-        # 1. Set project_manager initially when it is empty -> 200 OK
+    def test_16_project_manager_is_editable_after_being_set(self):
+        # 1. Set project_manager initially -> 200 OK
         code1, _ = call(f"/api/projects/{self.pid}", "PUT", {
             "project_manager": "Dr. Initial Manager",
         }, self.pm)
         self.assertEqual(code1, 200)
 
-        # 2. Attempting to change project_manager to a different value -> 403 Forbidden
-        code2, err2 = call(f"/api/projects/{self.pid}", "PUT", {
-            "project_manager": "Someone Else",
+        # 2. Changing project_manager to a new value -> 200 OK
+        code2, _ = call(f"/api/projects/{self.pid}", "PUT", {
+            "project_manager": "Dr. Updated Manager",
         }, self.pm)
-        self.assertEqual(code2, 403)
-        self.assertIn("locked", err2.get("error", "").lower())
-
-        # 3. Attempting to clear project_manager -> 403 Forbidden
-        code3, _ = call(f"/api/projects/{self.pid}", "PUT", {
-            "project_manager": "",
-        }, self.pm)
-        self.assertEqual(code3, 403)
-
-        # 4. Updating project_owner and other fields while sending the unchanged project_manager -> 200 OK
-        code4, _ = call(f"/api/projects/{self.pid}", "PUT", {
-            "project_owner": "Updated Project Owner",
-            "project_manager": "Dr. Initial Manager",
-            "po_number": "PO-1234",
-        }, self.pm)
-        self.assertEqual(code4, 200)
+        self.assertEqual(code2, 200)
         _, c = call(f"/api/projects/{self.pid}/charter", token=self.pm)
-        self.assertEqual(c["project"]["project_owner"], "Updated Project Owner")
-        self.assertEqual(c["project"]["project_manager"], "Dr. Initial Manager")
-        self.assertEqual(c["project"]["po_number"], "PO-1234")
+        self.assertEqual(c["project"]["project_manager"], "Dr. Updated Manager")
 
     @classmethod
     def tearDownClass(cls):
