@@ -674,14 +674,19 @@ def register(app, *, get_db, json_response, request, get_current_user,
             overdue = 0
             in_progress = 0
             todo = 0
+            started = False
             next_due = None
             for t in pts:
                 st = (t["status"] or "todo").lower()
+                pct_val = int(t["progress_pct"] or 0)
                 eff_due_str = t["new_due_date"] if (t["new_due_date"] and str(t["new_due_date"]).strip() not in ("", "null", "undefined", "None")) else t["due_date"]
                 dd = _d(eff_due_str)
                 if st in ("done", "completed"):
                     done += 1
+                    started = True
                     continue
+                if st in ("in_progress", "in progress", "doing", "in_review", "in review") or pct_val > 0:
+                    started = True
                 name = clean_assignee(t["assignee_name"])
                 w = workload.setdefault(name, {"name": name, "open": 0, "overdue": 0})
                 w["open"] += 1
@@ -711,12 +716,15 @@ def register(app, *, get_db, json_response, request, get_current_user,
 
             if total and done == total:
                 health = "done"
-            elif overdue > 0 or (days_left is not None and days_left < 0):
-                health = "delayed"
-            elif open_high > 0 or (days_left is not None and days_left <= 14 and pct < 80):
-                health = "at_risk"
+                project_stage = "completed"
             else:
-                health = "on_track"
+                project_stage = "running" if started else "not_started"
+                if overdue > 0 or (days_left is not None and days_left < 0):
+                    health = "delayed"
+                elif open_high > 0 or (days_left is not None and days_left <= 14 and pct < 80):
+                    health = "at_risk"
+                else:
+                    health = "on_track"
 
             tot_tasks += total
             tot_done += done
@@ -727,6 +735,7 @@ def register(app, *, get_db, json_response, request, get_current_user,
                 "delivery_date": p["delivery_date"], "days_left": days_left,
                 "total_tasks": total, "done_tasks": done, "progress": pct,
                 "overdue_tasks": overdue,
+                "project_stage": project_stage,
                 "status_counts": {
                     "done": done,
                     "in_progress": in_progress,

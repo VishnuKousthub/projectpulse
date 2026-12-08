@@ -150,7 +150,7 @@ Object.assign(app, {
         <div class="text-[11px] text-slate-400 mt-0.5">${sub}</div>
       </div>`;
 
-    const projectRows = d.projects.map(p => `
+    const renderProjectRow = (p) => `
       <tr class="border-t border-slate-100 dark:border-slate-700/60 hover:bg-slate-50 dark:hover:bg-slate-700/30 cursor-pointer"
           onclick="app.openProjectFromDashboard(${p.id}, 'table')">
         <td class="${UI.td}">
@@ -174,7 +174,29 @@ Object.assign(app, {
         <td class="${UI.td} ${p.overdue_tasks ? 'text-rose-600 font-bold' : 'text-slate-400'}">${p.overdue_tasks}</td>
         <td class="${UI.td}">${p.next_due ? `${this.fmtDate(p.next_due.date)}<div class="text-[10px] text-slate-400 truncate max-w-[180px]">${esc(p.next_due.title)}</div>` : '<span class="text-slate-400">—</span>'}</td>
         <td class="${UI.td}">${this.healthBadge(p.health)}</td>
-      </tr>`).join('');
+      </tr>`;
+
+    const classifyStage = (p) => {
+      if (p.project_stage) return p.project_stage;
+      if (p.health === 'done' || (p.total_tasks > 0 && p.done_tasks === p.total_tasks)) return 'completed';
+      if (p.total_tasks === 0 || (p.done_tasks === 0 && (p.status_counts?.in_progress || 0) === 0)) return 'not_started';
+      return 'running';
+    };
+    const runningProjects = d.projects.filter(p => classifyStage(p) === 'running');
+    const notStartedProjects = d.projects.filter(p => classifyStage(p) === 'not_started');
+    const completedProjects = d.projects.filter(p => classifyStage(p) === 'completed');
+
+    const renderProjectsTablePanel = (title, sub, items, emptyText) => panel(
+      `${title} <span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200">${items.length}</span>`,
+      sub,
+      `<div class="overflow-x-auto"><table class="w-full">
+        <thead class="bg-slate-50 dark:bg-slate-800/80"><tr>
+          <th class="${UI.th}">Project</th><th class="${UI.th}">Owner</th><th class="${UI.th}">Delivery</th>
+          <th class="${UI.th}">Progress</th><th class="${UI.th}">Overdue</th><th class="${UI.th}">Next due</th><th class="${UI.th}">Health</th>
+        </tr></thead>
+        <tbody>${items.length ? items.map(renderProjectRow).join('') : `<tr><td colspan="7" class="py-6 text-center text-xs text-slate-400">${emptyText}</td></tr>`}</tbody>
+      </table></div>`
+    );
 
     const overdueRows = d.overdue.length ? d.overdue.map(t => `
       <tr class="border-t border-slate-100 dark:border-slate-700/60 hover:bg-slate-50 dark:hover:bg-slate-700/30 cursor-pointer"
@@ -253,12 +275,11 @@ Object.assign(app, {
         </div>
       </div>
 
-      ${panel('Projects', 'Click a project to open its task table', `
-        <div class="overflow-x-auto"><table class="w-full">
-          <thead class="bg-slate-50 dark:bg-slate-800/80"><tr>
-            <th class="${UI.th}">Project</th><th class="${UI.th}">Owner</th><th class="${UI.th}">Delivery</th>
-            <th class="${UI.th}">Progress</th><th class="${UI.th}">Overdue</th><th class="${UI.th}">Next due</th><th class="${UI.th}">Health</th>
-          </tr></thead><tbody>${projectRows}</tbody></table></div>`)}
+      <div class="space-y-5 mb-5">
+        ${renderProjectsTablePanel('Running Projects', 'Active projects in progress · Click a project to open its task table', runningProjects, 'No running projects right now.')}
+        ${renderProjectsTablePanel('Projects Yet to Start', 'Projects with no started activities yet · Click a project to open its task table', notStartedProjects, 'No projects waiting to start.')}
+        ${renderProjectsTablePanel('Completed Projects', 'All activities marked done · Click a project to open its task table', completedProjects, 'No completed projects yet.')}
+      </div>
 
       <div class="grid grid-cols-1 xl:grid-cols-2 gap-5">
         ${panel('Most overdue tasks', d.overdue_total > d.overdue.length ? `Showing ${d.overdue.length} of ${d.overdue_total}` : `${d.overdue_total} overdue`, `

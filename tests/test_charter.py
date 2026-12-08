@@ -434,6 +434,23 @@ class TestCharter(unittest.TestCase):
             }, self.pm)
             self.assertEqual(code_v, 403)
 
+    def test_17_dashboard_project_stage_classification(self):
+        # Create 3 dedicated projects: not_started, running, completed
+        _, p_ns = call("/api/projects", "POST", {"name": "Stage Not Started"}, self.pm)
+        _, p_run = call("/api/projects", "POST", {"name": "Stage Running"}, self.pm)
+        _, p_done = call("/api/projects", "POST", {"name": "Stage Completed"}, self.pm)
+
+        call(f"/api/projects/{p_ns['id']}/tasks", "POST", {"title": "Todo Task", "status": "todo"}, self.pm)
+        call(f"/api/projects/{p_run['id']}/tasks", "POST", {"title": "Active Task", "status": "in_progress"}, self.pm)
+        call(f"/api/projects/{p_done['id']}/tasks", "POST", {"title": "Finished Task", "status": "done"}, self.pm)
+
+        code, dash = call("/api/dashboard", token=self.pm)
+        self.assertEqual(code, 200)
+        by_id = {p["id"]: p for p in dash["projects"]}
+        self.assertEqual(by_id[p_ns["id"]]["project_stage"], "not_started")
+        self.assertEqual(by_id[p_run["id"]]["project_stage"], "running")
+        self.assertEqual(by_id[p_done["id"]]["project_stage"], "completed")
+
     @classmethod
     def tearDownClass(cls):
         p = os.environ.get("PROJECT_PULSE_DB", "")
