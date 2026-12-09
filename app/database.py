@@ -9,11 +9,13 @@ from contextlib import contextmanager
 
 import shutil
 import threading
+import time
 from pathlib import Path
 
 _ACTIVE_DB_PATH = None
 _PERSISTENT_STORAGE_PATH = None
 _last_synced_storage_sig = None
+_last_stat_check_ts = 0.0
 _sync_lock = threading.RLock()
 
 def get_attachments_dir():
@@ -92,17 +94,23 @@ def _get_file_sig(path):
         return None
 
 def _sync_from_persistent_if_newer():
-    global _PERSISTENT_STORAGE_PATH, _ACTIVE_DB_PATH, _last_synced_storage_sig
+    global _PERSISTENT_STORAGE_PATH, _ACTIVE_DB_PATH, _last_synced_storage_sig, _last_stat_check_ts
     if not _PERSISTENT_STORAGE_PATH or not _ACTIVE_DB_PATH or _ACTIVE_DB_PATH == _PERSISTENT_STORAGE_PATH:
         return
+    now_ts = time.monotonic()
+    if _last_synced_storage_sig is not None and os.path.exists(_ACTIVE_DB_PATH) and (now_ts - _last_stat_check_ts) < 2.0:
+        return
     with _sync_lock:
+        _last_stat_check_ts = time.monotonic()
         sig = _get_file_sig(_PERSISTENT_STORAGE_PATH)
         if not sig or sig[1] <= 0:
             return
         if _last_synced_storage_sig is not None and sig == _last_synced_storage_sig and os.path.exists(_ACTIVE_DB_PATH):
             return
+        stage_in = _ACTIVE_DB_PATH + ".in_stage"
         try:
-            src_conn = sqlite3.connect(_PERSISTENT_STORAGE_PATH, timeout=10.0)
+            shutil.copyfile(_PERSISTENT_STORAGE_PATH, stage_in)
+            src_conn = sqlite3.connect(stage_in, timeout=10.0)
             dst_conn = sqlite3.connect(_ACTIVE_DB_PATH, timeout=10.0)
             with dst_conn:
                 src_conn.backup(dst_conn)
@@ -111,24 +119,42 @@ def _sync_from_persistent_if_newer():
             _last_synced_storage_sig = sig
         except Exception as e:
             print(f"[ProjectPulse DB Sync Error] Could not refresh from persistent storage: {e}")
+        finally:
+            try:
+                if os.path.exists(stage_in):
+                    os.remove(stage_in)
+            except Exception:
+                pass
 
 def _perform_storage_sync():
-    global _PERSISTENT_STORAGE_PATH, _ACTIVE_DB_PATH, _last_synced_storage_sig
+    global _PERSISTENT_STORAGE_PATH, _ACTIVE_DB_PATH, _last_synced_storage_sig, _last_stat_check_ts
     if not _PERSISTENT_STORAGE_PATH or not _ACTIVE_DB_PATH or _ACTIVE_DB_PATH == _PERSISTENT_STORAGE_PATH:
         return
     if not os.path.exists(_ACTIVE_DB_PATH):
         return
     with _sync_lock:
+        stage_out = _ACTIVE_DB_PATH + ".out_stage"
+        pers_tmp = _PERSISTENT_STORAGE_PATH + ".tmp"
         try:
             src_conn = sqlite3.connect(_ACTIVE_DB_PATH, timeout=5.0)
-            dst_conn = sqlite3.connect(_PERSISTENT_STORAGE_PATH, timeout=10.0)
-            with dst_conn:
-                src_conn.backup(dst_conn)
-            dst_conn.close()
+            stage_conn = sqlite3.connect(stage_out, timeout=5.0)
+            with stage_conn:
+                src_conn.backup(stage_conn)
+            stage_conn.close()
             src_conn.close()
+            shutil.copyfile(stage_out, pers_tmp)
+            os.replace(pers_tmp, _PERSISTENT_STORAGE_PATH)
             _last_synced_storage_sig = _get_file_sig(_PERSISTENT_STORAGE_PATH)
+            _last_stat_check_ts = time.monotonic()
         except Exception as e:
             print(f"[ProjectPulse DB Sync Error] Could not backup to persistent storage: {e}")
+        finally:
+            for p in (stage_out, pers_tmp):
+                try:
+                    if os.path.exists(p):
+                        os.remove(p)
+                except Exception:
+                    pass
 
 def schedule_storage_sync():
     _perform_storage_sync()

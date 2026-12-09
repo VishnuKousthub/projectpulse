@@ -483,12 +483,6 @@ def get_bootstrap_payload(conn, user_id=None, active_project_id=None):
         t_dict["logged_hours_sum"] = safe_float(logged_hours_by_task.get(t["id"], 0.0))
         tasks.append(t_dict)
 
-    req_user = None
-    if user_id:
-        req_user = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-    if not req_user:
-        req_user = get_current_user()
-
     charter_data = None
     if target_id and is_full_access(req_user):
         try:

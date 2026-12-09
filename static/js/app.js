@@ -2618,6 +2618,18 @@ const app = {
     const prevTasks = [...this.state.tasks];
     const curProj = this.state.projects.find(p => p.id === this.state.currentProjectId);
 
+    // Handle optimistic tasks that haven't received a server ID yet
+    if (numId <= 0) {
+      this.state.tasks = this.state.tasks.filter(t => t.id !== numId);
+      this.state.tasks.forEach((t, i) => { t.order_index = i; });
+      if (curProj && curProj.total_tasks > 0) curProj.total_tasks--;
+      this.renderProjectsSidebar();
+      this.renderCurrentView();
+      this.syncCurrentProjectCache();
+      this.showToast('Activity removed.', 'success');
+      return;
+    }
+
     try {
       // 1. Delete from backend/database
       await this.api(`/api/tasks/${numId}`, { method: 'DELETE' });
@@ -2646,11 +2658,9 @@ const app = {
       this.showToast('Activity deleted successfully.', 'success');
     } catch (e) {
       console.error('Failed to delete activity on server:', e);
-      // Keep activity visible in UI
+      // Keep activity visible in UI (this.api already displayed the server error toast)
       this.state.tasks = prevTasks;
       this.renderCurrentView();
-      // Error toast
-      this.showToast('Failed to delete activity. Please try again.', 'error');
     }
   },
 
