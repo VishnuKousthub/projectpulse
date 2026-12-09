@@ -13,8 +13,8 @@ from pathlib import Path
 
 _ACTIVE_DB_PATH = None
 _PERSISTENT_STORAGE_PATH = None
-_sync_timer = None
-_sync_lock = threading.Lock()
+_last_synced_storage_sig = None
+_sync_lock = threading.RLock()
 
 def get_attachments_dir():
     env_dir = os.environ.get("PROJECT_PULSE_ATTACHMENTS_DIR") or os.environ.get("PROJECT_PULSE_UPLOADS")
@@ -30,7 +30,7 @@ def get_attachments_dir():
     return folder
 
 def get_db_path():
-    global _ACTIVE_DB_PATH, _PERSISTENT_STORAGE_PATH
+    global _ACTIVE_DB_PATH, _PERSISTENT_STORAGE_PATH, _last_synced_storage_sig
     if _ACTIVE_DB_PATH:
         return _ACTIVE_DB_PATH
 
@@ -54,6 +54,7 @@ def get_db_path():
                 if not os.path.exists(_ACTIVE_DB_PATH) or os.path.getsize(_ACTIVE_DB_PATH) == 0:
                     try:
                         shutil.copy2(_PERSISTENT_STORAGE_PATH, _ACTIVE_DB_PATH)
+                        _last_synced_storage_sig = _get_file_sig(_PERSISTENT_STORAGE_PATH)
                         print(f"[ProjectPulse DB] Restored active local database from persistent storage ({_PERSISTENT_STORAGE_PATH})")
                     except Exception as ex:
                         print(f"[ProjectPulse DB Warning] Could not copy from storage: {ex}")
@@ -83,32 +84,54 @@ def get_db_path():
 
 DB_PATH = get_db_path()
 
+def _get_file_sig(path):
+    try:
+        st = os.stat(path)
+        return (getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)), st.st_size)
+    except Exception:
+        return None
+
+def _sync_from_persistent_if_newer():
+    global _PERSISTENT_STORAGE_PATH, _ACTIVE_DB_PATH, _last_synced_storage_sig
+    if not _PERSISTENT_STORAGE_PATH or not _ACTIVE_DB_PATH or _ACTIVE_DB_PATH == _PERSISTENT_STORAGE_PATH:
+        return
+    with _sync_lock:
+        sig = _get_file_sig(_PERSISTENT_STORAGE_PATH)
+        if not sig or sig[1] <= 0:
+            return
+        if _last_synced_storage_sig is not None and sig == _last_synced_storage_sig and os.path.exists(_ACTIVE_DB_PATH):
+            return
+        try:
+            src_conn = sqlite3.connect(_PERSISTENT_STORAGE_PATH, timeout=10.0)
+            dst_conn = sqlite3.connect(_ACTIVE_DB_PATH, timeout=10.0)
+            with dst_conn:
+                src_conn.backup(dst_conn)
+            dst_conn.close()
+            src_conn.close()
+            _last_synced_storage_sig = sig
+        except Exception as e:
+            print(f"[ProjectPulse DB Sync Error] Could not refresh from persistent storage: {e}")
+
 def _perform_storage_sync():
-    global _PERSISTENT_STORAGE_PATH, _ACTIVE_DB_PATH
+    global _PERSISTENT_STORAGE_PATH, _ACTIVE_DB_PATH, _last_synced_storage_sig
     if not _PERSISTENT_STORAGE_PATH or not _ACTIVE_DB_PATH or _ACTIVE_DB_PATH == _PERSISTENT_STORAGE_PATH:
         return
     if not os.path.exists(_ACTIVE_DB_PATH):
         return
-    try:
-        src_conn = sqlite3.connect(_ACTIVE_DB_PATH, timeout=5.0)
-        dst_conn = sqlite3.connect(_PERSISTENT_STORAGE_PATH, timeout=10.0)
-        with dst_conn:
-            src_conn.backup(dst_conn)
-        dst_conn.close()
-        src_conn.close()
-    except Exception as e:
-        print(f"[ProjectPulse DB Sync Error] Could not backup to persistent storage: {e}")
+    with _sync_lock:
+        try:
+            src_conn = sqlite3.connect(_ACTIVE_DB_PATH, timeout=5.0)
+            dst_conn = sqlite3.connect(_PERSISTENT_STORAGE_PATH, timeout=10.0)
+            with dst_conn:
+                src_conn.backup(dst_conn)
+            dst_conn.close()
+            src_conn.close()
+            _last_synced_storage_sig = _get_file_sig(_PERSISTENT_STORAGE_PATH)
+        except Exception as e:
+            print(f"[ProjectPulse DB Sync Error] Could not backup to persistent storage: {e}")
 
 def schedule_storage_sync():
-    global _sync_timer, _PERSISTENT_STORAGE_PATH, _ACTIVE_DB_PATH
-    if not _PERSISTENT_STORAGE_PATH or not _ACTIVE_DB_PATH or _ACTIVE_DB_PATH == _PERSISTENT_STORAGE_PATH:
-        return
-    with _sync_lock:
-        if _sync_timer and _sync_timer.is_alive():
-            return
-        _sync_timer = threading.Timer(0.5, _perform_storage_sync)
-        _sync_timer.daemon = True
-        _sync_timer.start()
+    _perform_storage_sync()
 
 def dict_factory(cursor, row):
     d = {}
@@ -119,6 +142,7 @@ def dict_factory(cursor, row):
 @contextmanager
 def get_db():
     target_path = get_db_path()
+    _sync_from_persistent_if_newer()
     try:
         conn = sqlite3.connect(target_path, timeout=5.0)
     except Exception:
@@ -136,15 +160,19 @@ def get_db():
         conn.execute("PRAGMA busy_timeout = 5000")
     except Exception:
         pass
+    did_write = False
     try:
+        initial_changes = conn.total_changes
         yield conn
         conn.commit()
-        schedule_storage_sync()
+        did_write = (conn.total_changes > initial_changes)
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
+    if did_write:
+        _perform_storage_sync()
 
 def hash_password(password: str, salt: str = None) -> str:
     if not salt:

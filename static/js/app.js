@@ -5416,13 +5416,13 @@ const app = {
         this.renderCurrentView();
         this.syncCurrentProjectCache();
       }
-      this.showToast('Task updated successfully', 'success');
 
       try {
         const updated = await this.api(`/api/tasks/${numTaskId}`, {
           method: 'PUT',
           body: payload
         });
+        this.showToast('Task updated successfully', 'success');
         if (localTask && updated) {
           Object.assign(localTask, updated);
           if (this.state.currentProject && updated.assignee_id && updated.assignee_name) {
@@ -5513,13 +5513,13 @@ const app = {
       this.renderProjectsSidebar();
       this.renderCurrentView();
       this.syncCurrentProjectCache();
-      this.showToast('Activity created successfully', 'success');
 
       try {
         const created = await this.api(`/api/projects/${this.state.currentProjectId}/tasks`, {
           method: 'POST',
           body: payload
         });
+        this.showToast('Activity created successfully', 'success');
         if (created) {
           const idx = this.state.tasks.findIndex(t => t.id === tempId);
           if (idx !== -1) {
