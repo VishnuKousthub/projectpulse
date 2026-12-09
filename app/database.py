@@ -7,7 +7,10 @@ import base64
 from datetime import datetime, timezone, timedelta
 from contextlib import contextmanager
 
+import atexit
+import json
 import shutil
+import signal
 import threading
 import time
 from pathlib import Path
@@ -17,6 +20,34 @@ _PERSISTENT_STORAGE_PATH = None
 _last_synced_storage_sig = None
 _last_stat_check_ts = 0.0
 _sync_lock = threading.RLock()
+_sync_timer = None
+_dirty_writes = False
+_req_perf = threading.local()
+
+SYNC_DEBOUNCE_SECONDS = float(os.environ.get("PROJECT_PULSE_SYNC_DEBOUNCE_SEC", "15.0"))
+
+
+def reset_request_perf():
+    _req_perf.metrics = {"db_ms": 0.0, "gcs_sync_ms": 0.0, "hash_ms": 0.0, "email_ms": 0.0}
+
+
+def add_perf_metric(key: str, ms: float):
+    metrics = getattr(_req_perf, "metrics", None)
+    if metrics is not None and key in metrics:
+        metrics[key] = round(metrics[key] + float(ms), 2)
+
+
+def get_request_perf() -> dict:
+    metrics = getattr(_req_perf, "metrics", None)
+    return dict(metrics) if metrics is not None else {}
+
+
+def emit_structured_log(event: str, **fields):
+    try:
+        payload = {"event": event, "timestamp": datetime.now(timezone.utc).isoformat(), **fields}
+        print(json.dumps(payload, default=str), flush=True)
+    except Exception:
+        pass
 
 def get_attachments_dir():
     env_dir = os.environ.get("PROJECT_PULSE_ATTACHMENTS_DIR") or os.environ.get("PROJECT_PULSE_UPLOADS")
@@ -132,6 +163,7 @@ def _perform_storage_sync():
         return
     if not os.path.exists(_ACTIVE_DB_PATH):
         return
+    t0 = time.perf_counter()
     with _sync_lock:
         stage_out = _ACTIVE_DB_PATH + ".out_stage"
         pers_tmp = _PERSISTENT_STORAGE_PATH + ".tmp"
@@ -146,8 +178,12 @@ def _perform_storage_sync():
             os.replace(pers_tmp, _PERSISTENT_STORAGE_PATH)
             _last_synced_storage_sig = _get_file_sig(_PERSISTENT_STORAGE_PATH)
             _last_stat_check_ts = time.monotonic()
+            dur_ms = round((time.perf_counter() - t0) * 1000, 2)
+            add_perf_metric("gcs_sync_ms", dur_ms)
+            emit_structured_log("gcs_sync", status="ok", duration_ms=dur_ms)
         except Exception as e:
-            print(f"[ProjectPulse DB Sync Error] Could not backup to persistent storage: {e}")
+            dur_ms = round((time.perf_counter() - t0) * 1000, 2)
+            emit_structured_log("gcs_sync", status="error", duration_ms=dur_ms, error=str(e))
         finally:
             for p in (stage_out, pers_tmp):
                 try:
@@ -156,8 +192,49 @@ def _perform_storage_sync():
                 except Exception:
                     pass
 
-def schedule_storage_sync():
+def _debounced_sync_worker():
+    global _sync_timer, _dirty_writes
+    with _sync_lock:
+        _sync_timer = None
+        if not _dirty_writes:
+            return
+        _dirty_writes = False
     _perform_storage_sync()
+
+def schedule_storage_sync():
+    global _sync_timer, _dirty_writes, _PERSISTENT_STORAGE_PATH, _ACTIVE_DB_PATH
+    if not _PERSISTENT_STORAGE_PATH or not _ACTIVE_DB_PATH or _ACTIVE_DB_PATH == _PERSISTENT_STORAGE_PATH:
+        return
+    with _sync_lock:
+        _dirty_writes = True
+        if _sync_timer is not None and _sync_timer.is_alive():
+            return
+        _sync_timer = threading.Timer(SYNC_DEBOUNCE_SECONDS, _debounced_sync_worker)
+        _sync_timer.daemon = True
+        _sync_timer.start()
+
+def flush_storage_sync():
+    global _sync_timer, _dirty_writes
+    with _sync_lock:
+        if _sync_timer is not None:
+            _sync_timer.cancel()
+            _sync_timer = None
+        if not _dirty_writes:
+            return
+        _dirty_writes = False
+    _perform_storage_sync()
+
+atexit.register(flush_storage_sync)
+
+def _handle_shutdown_signal(signum, frame):
+    flush_storage_sync()
+    raise SystemExit(0)
+
+if threading.current_thread() is threading.main_thread():
+    try:
+        signal.signal(signal.SIGTERM, _handle_shutdown_signal)
+    except Exception:
+        pass
 
 def dict_factory(cursor, row):
     d = {}
@@ -167,6 +244,7 @@ def dict_factory(cursor, row):
 
 @contextmanager
 def get_db():
+    t0 = time.perf_counter()
     target_path = get_db_path()
     _sync_from_persistent_if_newer()
     try:
@@ -197,21 +275,27 @@ def get_db():
         raise
     finally:
         conn.close()
+        add_perf_metric("db_ms", (time.perf_counter() - t0) * 1000)
     if did_write:
-        _perform_storage_sync()
+        schedule_storage_sync()
 
 def hash_password(password: str, salt: str = None) -> str:
+    t0 = time.perf_counter()
     if not salt:
         salt = secrets.token_hex(16)
     pw_hash = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100000).hex()
+    add_perf_metric("hash_ms", (time.perf_counter() - t0) * 1000)
     return f"{salt}${pw_hash}"
 
 def verify_password(password: str, stored_hash: str) -> bool:
+    t0 = time.perf_counter()
     if not stored_hash or "$" not in stored_hash:
         return False
     salt, hash_val = stored_hash.split("$", 1)
     computed = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100000).hex()
-    return secrets.compare_digest(computed, hash_val)
+    ok = secrets.compare_digest(computed, hash_val)
+    add_perf_metric("hash_ms", (time.perf_counter() - t0) * 1000)
+    return ok
 
 _ENCRYPTION_SECRET = os.environ.get("PROJECTPULSE_SECRET_KEY", "projectpulse_admin_secret_key_v1_secure_2026")
 
@@ -831,6 +915,11 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_task_res_res ON task_resources(resource_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_task_res_proj ON task_resources(project_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project_order ON tasks(project_id, order_index)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_tasks_assignee_id ON tasks(assignee_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_members_project ON members(project_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sprints_project ON sprints(project_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_milestones_project ON milestones(project_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sessions_token_expires ON sessions(token, expires_at)")
 
         # Normalize task sequence ordering across all existing projects to ensure clean 0, 1, ..., N-1 ordering
         normalize_all_projects_task_order(conn)

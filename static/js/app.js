@@ -100,10 +100,19 @@ const app = {
     }
   },
 
-  initLucide() {
-    if (window.lucide) {
-      window.lucide.createIcons();
+  initLucide(root = null) {
+    if (!window.lucide) return;
+    if (root) {
+      try { window.lucide.createIcons({ root }); } catch (e) { window.lucide.createIcons(); }
+      return;
     }
+    if (this._lucideRaf) return;
+    this._lucideRaf = requestAnimationFrame(() => {
+      this._lucideRaf = null;
+      if (window.lucide) {
+        window.lucide.createIcons();
+      }
+    });
   },
 
   initKeyboardShortcuts() {
@@ -2646,13 +2655,10 @@ const app = {
         }
       }
 
-      // 3. Refresh/recalculate views and sidebar
+      // 3. Refresh/recalculate views and sidebar (already updated from server response)
       this.renderProjectsSidebar();
       this.renderCurrentView();
       this.syncCurrentProjectCache();
-
-      // Ensure server sync
-      await this.fetchTasks();
 
       // 4. Success toast
       this.showToast('Activity deleted successfully.', 'success');
@@ -5292,7 +5298,6 @@ const app = {
           this.populateFilterDropdowns();
           this.syncCurrentProjectCache();
           this.renderCurrentView();
-          await this.fetchTasks();
         }
         this.showToast('Activity updated successfully', 'success');
       } catch (e) {
@@ -5458,7 +5463,6 @@ const app = {
           this.populateFilterDropdowns();
           this.syncCurrentProjectCache();
           this.renderCurrentView();
-          await this.fetchTasks();
         }
       } catch (e) {
         console.error('Failed to update task:', e);
@@ -5559,7 +5563,6 @@ const app = {
           this.populateFilterDropdowns();
           this.syncCurrentProjectCache();
           this.renderCurrentView();
-          await this.fetchTasks();
         }
       } catch (e) {
         console.error('Failed to create task on server:', e);

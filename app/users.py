@@ -9,7 +9,7 @@ ALLOWED_ROLES = ("admin", "pm", "lead", "assignee")
 
 
 def register(app, *, get_db, json_response, request, get_current_user,
-             clean_text, get_now_iso, record_audit_log=None):
+             clean_text, get_now_iso, record_audit_log=None, invalidate_session_cache=None):
 
     def _audit(conn, action_type, summary, **kwargs):
         if record_audit_log:
@@ -184,6 +184,8 @@ def register(app, *, get_db, json_response, request, get_current_user,
             account_disabled = (new_active == 0)
             if role_changed or account_disabled:
                 conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+                if invalidate_session_cache:
+                    invalidate_session_cache(user_id=user_id)
 
             updated = conn.execute("""
                 SELECT id, username, full_name, email, role,
@@ -231,6 +233,8 @@ def register(app, *, get_db, json_response, request, get_current_user,
 
             # Invalidate sessions immediately
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            if invalidate_session_cache:
+                invalidate_session_cache(user_id=user_id)
 
             _audit(conn, "UPDATE", f'Reset password for user @{target["username"]}',
                    user=current_admin, entity_id=user_id, entity_name=target["username"],
@@ -273,6 +277,8 @@ def register(app, *, get_db, json_response, request, get_current_user,
 
             # Terminate and delete sessions immediately
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            if invalidate_session_cache:
+                invalidate_session_cache(user_id=user_id)
             # Delete user account permanently
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
             _audit(conn, "DELETE", f'Deleted user @{target["username"]}',

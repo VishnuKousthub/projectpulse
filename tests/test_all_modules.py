@@ -18,7 +18,10 @@ import tempfile
 import time
 import unittest
 
-os.environ["PROJECT_PULSE_DB"] = os.path.join(os.path.dirname(__file__), "test_all_modules.db")
+_OWN_DB = os.path.join(os.path.dirname(__file__), "test_all_modules.db")
+_CREATED_OWN_DB = "PROJECT_PULSE_DB" not in os.environ
+if _CREATED_OWN_DB:
+    os.environ["PROJECT_PULSE_DB"] = _OWN_DB
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -69,6 +72,8 @@ class TestAllModules(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        if not _CREATED_OWN_DB:
+            return
         p = os.environ.get("PROJECT_PULSE_DB", "")
         for suffix in ("", "-wal", "-shm"):
             if p.endswith("test_all_modules.db") and os.path.exists(p + suffix):
@@ -104,6 +109,11 @@ class TestAllModules(unittest.TestCase):
                 with db.get_db() as c:
                     c.execute("CREATE TABLE sync_test (v TEXT)")
                     c.execute("INSERT INTO sync_test VALUES (?)", ("inst_a",))
+                # Debounced sync: not written immediately on request path, marked dirty
+                self.assertTrue(db._dirty_writes)
+                # Explicit flush (e.g. timer fire or SIGTERM) persists to storage
+                db.flush_storage_sync()
+                self.assertFalse(db._dirty_writes)
                 self.assertTrue(os.path.exists(pers))
 
                 # Simulate another instance writing to persistent DB

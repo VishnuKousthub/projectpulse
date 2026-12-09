@@ -1,8 +1,11 @@
+import gzip
 import json
 import os
 import re
 import sqlite3
 import secrets
+import threading
+import time
 import uuid
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -10,7 +13,8 @@ from bottle import Bottle, request, response, static_file, run
 
 from app.database import (
     get_db, init_db, hash_password, verify_password, encrypt_secret, decrypt_secret,
-    normalize_project_task_order, get_attachments_dir
+    normalize_project_task_order, get_attachments_dir,
+    reset_request_perf, get_request_perf, emit_structured_log
 )
 from app.seed import seed_database
 from app import charter as charter_module
@@ -44,7 +48,12 @@ def json_serial_default(obj):
 def json_response(data, status=200):
     response.status = status
     response.content_type = "application/json"
-    return json.dumps(data, default=json_serial_default)
+    raw = json.dumps(data, default=json_serial_default).encode("utf-8")
+    if len(raw) > 1024 and "gzip" in (request.headers.get("Accept-Encoding") or "").lower():
+        response.set_header("Content-Encoding", "gzip")
+        response.set_header("Vary", "Accept-Encoding")
+        return gzip.compress(raw, compresslevel=5)
+    return raw
 
 import math
 
@@ -177,11 +186,30 @@ def record_audit_log(
     except Exception as e:
         print(f"[AuditLog] Warning: failed to record audit log: {e}")
 
+@app.hook("before_request")
+def start_perf_timer():
+    path = request.path or ""
+    if path.startswith("/api/auth/login") or path.startswith("/api/tasks") or path.startswith("/api/projects"):
+        request._perf_start = time.perf_counter()
+        reset_request_perf()
+
 @app.hook("after_request")
 def enable_cors():
     response.headers["Access-Control-Allow-Origin"] = "*"
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
     response.headers["Access-Control-Allow-Headers"] = "Origin, Accept, Content-Type, X-Requested-With, X-CSRF-Token, Authorization"
+    t0 = getattr(request, "_perf_start", None)
+    if t0 is not None and request.method != "OPTIONS":
+        total_ms = round((time.perf_counter() - t0) * 1000, 2)
+        metrics = get_request_perf()
+        emit_structured_log(
+            "perf_timing",
+            method=request.method,
+            path=request.path,
+            status=response.status_code,
+            total_ms=total_ms,
+            **metrics,
+        )
 
 @app.route("/<:re:.*>", method="OPTIONS")
 def enable_cors_generic_route():
@@ -196,7 +224,20 @@ def serve_index():
 
 @app.get("/static/<filepath:path>")
 def serve_static(filepath):
-    response.set_header("Cache-Control", "no-cache, no-store, must-revalidate")
+    if request.query.get("v"):
+        response.set_header("Cache-Control", "public, max-age=31536000, immutable")
+    else:
+        response.set_header("Cache-Control", "no-cache, no-store, must-revalidate")
+    if filepath.endswith((".js", ".css")) and "gzip" in (request.headers.get("Accept-Encoding") or "").lower():
+        full_path = os.path.abspath(os.path.join(STATIC_DIR, filepath))
+        if full_path.startswith(os.path.abspath(STATIC_DIR)) and os.path.isfile(full_path):
+            with open(full_path, "rb") as f:
+                raw = f.read()
+            if len(raw) > 1024:
+                response.content_type = "application/javascript; charset=utf-8" if filepath.endswith(".js") else "text/css; charset=utf-8"
+                response.set_header("Content-Encoding", "gzip")
+                response.set_header("Vary", "Accept-Encoding")
+                return gzip.compress(raw, compresslevel=5)
     return static_file(filepath, root=STATIC_DIR)
 
 @app.get("/favicon.ico")
@@ -211,6 +252,21 @@ def health_check():
 
 # ==================== AUTHENTICATION & ROLE PERMISSIONS ====================
 
+_SESSION_CACHE = {}
+_SESSION_CACHE_LOCK = threading.Lock()
+_SESSION_CACHE_TTL_SEC = 30.0
+
+def invalidate_session_cache(token=None, user_id=None):
+    with _SESSION_CACHE_LOCK:
+        if token is not None:
+            _SESSION_CACHE.pop(token, None)
+        elif user_id is not None:
+            to_del = [k for k, (u, _) in _SESSION_CACHE.items() if u and u.get("user_id") == user_id]
+            for k in to_del:
+                _SESSION_CACHE.pop(k, None)
+        else:
+            _SESSION_CACHE.clear()
+
 def get_current_user():
     auth_header = request.headers.get("Authorization", "")
     token = None
@@ -223,6 +279,12 @@ def get_current_user():
     
     if not token:
         return None
+
+    now_mono = time.monotonic()
+    with _SESSION_CACHE_LOCK:
+        cached = _SESSION_CACHE.get(token)
+        if cached and cached[1] > now_mono:
+            return dict(cached[0])
     
     with get_db() as conn:
         session = conn.execute("""
@@ -233,8 +295,13 @@ def get_current_user():
             JOIN users u ON s.user_id = u.id
             WHERE s.token = ? AND s.expires_at > datetime('now')
         """, (token,)).fetchone()
-        if session and session.get("is_active") == 0:
+        if not session or session.get("is_active") == 0:
+            invalidate_session_cache(token=token)
             return None
+        with _SESSION_CACHE_LOCK:
+            if len(_SESSION_CACHE) > 512:
+                _SESSION_CACHE.clear()
+            _SESSION_CACHE[token] = (dict(session), now_mono + _SESSION_CACHE_TTL_SEC)
         return session
 
 def get_user_role(user=None):
@@ -700,6 +767,7 @@ def auth_first_login_reset():
             SET password_hash = ?, clear_secret = ?, must_reset_password = 0
             WHERE id = ?
         """, (pwd_hash, enc_secret, user["user_id"]))
+        invalidate_session_cache(user_id=user["user_id"])
 
     return json_response({
         "success": True,
@@ -725,6 +793,7 @@ def auth_logout():
         token = request.get_cookie("pp_token")
     
     if token:
+        invalidate_session_cache(token=token)
         with get_db() as conn:
             conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
     
@@ -4022,7 +4091,7 @@ users_module.register(
     app,
     get_db=get_db, json_response=json_response, request=request,
     get_current_user=get_current_user, clean_text=clean_text, get_now_iso=get_now_iso,
-    record_audit_log=record_audit_log,
+    record_audit_log=record_audit_log, invalidate_session_cache=invalidate_session_cache,
 )
 
 # ==================== AUDIT LOG TRACKER (ADMIN ONLY) ====================

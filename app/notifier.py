@@ -17,7 +17,7 @@ from datetime import datetime, timezone, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
-from app.database import get_db
+from app.database import get_db, add_perf_metric
 
 def get_now_iso():
     return datetime.now(timezone.utc).isoformat()
@@ -179,6 +179,7 @@ def send_email_dispatch(
     body_html: str,
     trigger_type: str
 ) -> dict:
+    t0_email = time.perf_counter()
     if not recipient_email or '@' not in recipient_email:
         return {'success': False, 'error': f"Invalid recipient email: '{recipient_email}'"}
 
@@ -247,6 +248,7 @@ def send_email_dispatch(
             args=(log_id, settings, subject, body_html, recipient_email, recipient_name),
             daemon=True
         ).start()
+    add_perf_metric("email_ms", (time.perf_counter() - t0_email) * 1000) if "t0_email" in locals() else None
 
     return {
         'success': True,
