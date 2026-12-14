@@ -1127,8 +1127,14 @@ Object.assign(app, {
     const scopeVal = v('cf-scope');
 
     const pid = this.state.currentProjectId;
+    const saveBtn = document.querySelector('#view-charter-container button[onclick="app.saveCharterHeader()"]');
+    const origBtnHtml = saveBtn?.innerHTML;
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = 'Saving...';
+    }
     try {
-      await this.api(`/api/projects/${pid}`, {
+      const updatedProject = await this.api(`/api/projects/${pid}`, {
         method: 'PUT',
         body: {
           name,
@@ -1152,21 +1158,42 @@ Object.assign(app, {
       });
       this.state.charterEditHeader = false;
       this.state.charterSelectedChemists = null;
-      this.showToast('Charter saved', 'success');
-      // refresh project list (name may have changed) and this page
-      const list = await this.api('/api/projects');
-      this.state.projects = list;
-      if (this.state.currentProjectId) {
-        const updatedP = list.find(x => x.id === this.state.currentProjectId);
-        if (updatedP) {
-          this.state.currentProject = { ...(this.state.currentProject || {}), ...updatedP };
+      if (updatedProject && typeof updatedProject === 'object') {
+        if (Array.isArray(this.state.projects)) {
+          const idx = this.state.projects.findIndex(x => Number(x.id) === Number(pid));
+          if (idx !== -1) {
+            this.state.projects[idx] = { ...this.state.projects[idx], ...updatedProject };
+          }
+        }
+        if (this.state.currentProject) {
+          this.state.currentProject = { ...this.state.currentProject, ...updatedProject };
+        }
+        if (this.state.charter && this.state.charter.project) {
+          this.state.charter.project = {
+            ...this.state.charter.project,
+            ...updatedProject,
+            chemist_names: selectedChemists,
+          };
+          try {
+            localStorage.setItem(`projectpulse_cached_charter_${pid}`, JSON.stringify(this.state.charter));
+          } catch (__) {}
         }
       }
       this.renderProjectsDropdown();
       this.renderProjectsSidebar();
-      await this.renderCharter();
+      if (this.state.charter) {
+        this.paintCharter();
+      } else {
+        await this.renderCharter();
+      }
+      this.showToast('Charter saved', 'success');
     } catch (e) {
       this.showToast(e.message || 'Failed to save charter', 'error');
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        if (origBtnHtml !== undefined) saveBtn.innerHTML = origBtnHtml;
+      }
     }
   },
 

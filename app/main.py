@@ -981,10 +981,12 @@ def update_project(project_id):
             if incoming_manager != existing_manager:
                 return json_response({"error": "Project manager is locked when set to Nirupma and cannot be changed."}, status=403)
 
-        conn.execute("""
-            UPDATE projects SET name = ?, description = ?, color = ?, updated_at = ?
-            WHERE id = ?
-        """, (name, desc, color, now_str, project_id))
+        updates_map = {
+            "name": name,
+            "description": desc,
+            "color": color,
+            "updated_at": now_str,
+        }
 
         # Charter fields (optional; only touched when sent)
         for field in charter_module.CHARTER_FIELDS:
@@ -993,46 +995,50 @@ def update_project(project_id):
                     continue
                 val = data[field]
                 if field == "project_budget":
-                    b_num = float(val) if val is not None and val != "" else 0.0
-                    conn.execute(f"UPDATE projects SET {field} = ? WHERE id = ?", (b_num, project_id))
+                    updates_map[field] = float(val) if val is not None and val != "" else 0.0
                 elif field == "chemist_name":
-                    conn.execute("UPDATE projects SET chemist_name = ? WHERE id = ?", (chemist_normalized, project_id))
+                    updates_map[field] = chemist_normalized
                 else:
-                    conn.execute(f"UPDATE projects SET {field} = ? WHERE id = ?",
-                                 (clean_text(val) or None, project_id))
+                    updates_map[field] = clean_text(val) or None
 
         if "chemist_names" in data and "chemist_name" not in data:
-            conn.execute("UPDATE projects SET chemist_name = ? WHERE id = ?", (chemist_normalized, project_id))
+            updates_map["chemist_name"] = chemist_normalized
 
         # Keep project_owner and project_manager independent when both are provided,
         # while maintaining backward-compatible sync when only one is sent.
         # Lock project_manager when it is set to Nirupma (case-insensitive).
         if manager_locked:
             if "project_owner" in data:
-                po_val = clean_text(data["project_owner"]) or None
-                conn.execute("UPDATE projects SET project_owner = ? WHERE id = ?", (po_val, project_id))
+                updates_map["project_owner"] = clean_text(data["project_owner"]) or None
         elif "project_owner" in data and "project_manager" in data:
-            po_val = clean_text(data["project_owner"]) or None
-            pm_val = clean_text(data["project_manager"]) or None
-            conn.execute("UPDATE projects SET project_owner = ?, project_manager = ? WHERE id = ?", (po_val, pm_val, project_id))
+            updates_map["project_owner"] = clean_text(data["project_owner"]) or None
+            updates_map["project_manager"] = clean_text(data["project_manager"]) or None
         elif "project_owner" in data:
             po_val = clean_text(data["project_owner"]) or None
-            conn.execute("UPDATE projects SET project_owner = ?, project_manager = ? WHERE id = ?", (po_val, po_val, project_id))
+            updates_map["project_owner"] = po_val
+            updates_map["project_manager"] = po_val
         elif "project_manager" in data:
             pm_val = clean_text(data["project_manager"]) or None
             curr_owner = project["project_owner"] if project and "project_owner" in project.keys() else None
+            updates_map["project_manager"] = pm_val
             if not curr_owner:
-                conn.execute("UPDATE projects SET project_owner = ?, project_manager = ? WHERE id = ?", (pm_val, pm_val, project_id))
-            else:
-                conn.execute("UPDATE projects SET project_manager = ? WHERE id = ?", (pm_val, project_id))
+                updates_map["project_owner"] = pm_val
 
         # Keep project_scope and description synchronized
         if "project_scope" in data:
             ps_val = clean_text(data["project_scope"]) or None
-            conn.execute("UPDATE projects SET project_scope = ?, description = ? WHERE id = ?", (ps_val, ps_val, project_id))
+            updates_map["project_scope"] = ps_val
+            updates_map["description"] = ps_val
         elif "description" in data:
             ds_val = clean_text(data["description"]) or None
-            conn.execute("UPDATE projects SET project_scope = ?, description = ? WHERE id = ?", (ds_val, ds_val, project_id))
+            updates_map["project_scope"] = ds_val
+            updates_map["description"] = ds_val
+
+        set_clause = ", ".join(f"{col} = ?" for col in updates_map.keys())
+        conn.execute(
+            f"UPDATE projects SET {set_clause} WHERE id = ?",
+            tuple(updates_map.values()) + (project_id,),
+        )
 
         updated = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
         old_p = dict(project)
